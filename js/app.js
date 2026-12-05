@@ -370,6 +370,12 @@
         }
     }
 
+    function dispatchRepairChecked(modelRef, automatic, watertight) {
+        window.dispatchEvent(new CustomEvent("curvecut:repair-checked", {
+            detail: { model: modelRef, automatic, watertight },
+        }));
+    }
+
     function runRepair(model, automatic = false) {
         // a stale button or auto-check must not repair a replaced piece
         if (pieces[0] !== model) return;
@@ -377,16 +383,20 @@
         // do not overlap an operation that owns the live piece set
         if (!ops || ops.busy()) {
             if (!automatic) toast("An operation is still running — repair when it finishes.");
+            if (automatic) dispatchRepairChecked(pieces[0], automatic, null); // load-time density dialog
             return;
         }
 
         const op = ops.begin("repair");
         if (!op) {
             if (!automatic) toast("Another operation is still running — one moment.");
+            if (automatic) dispatchRepairChecked(pieces[0], automatic, null); // load-time density dialog
             return;
         }
         const compute = window.CurveCut.compute;
         let directEngineStarting = false;
+        let repairWatertight = null;
+        let repairModel = model;
         const run = async () => {
             try {
                 if (!op.alive() || pieces[0] !== model) return;
@@ -421,6 +431,8 @@
                             },
                         }));
                         if (!automatic) toast("Mesh is already watertight — nothing to repair.");
+                        repairWatertight = true;
+                        repairModel = pieces[0];
                         return;
                     }
                     computeCache = {
@@ -437,9 +449,13 @@
                         if (CutCore.isWatertight(model.geometry)) {
                             progress.hide();
                             toast("Mesh is already watertight — nothing to repair.");
+                            repairWatertight = true;
+                            repairModel = pieces[0];
                             return;
                         }
                     } else if (CutCore.isWatertight(model.geometry)) {
+                        repairWatertight = true;
+                        repairModel = pieces[0];
                         return;
                     }
                     result = CutCore.repairGeometry(model.geometry);
@@ -449,6 +465,8 @@
                 if (!op.alive() || pieces[0] !== model) return;
                 if (!result) {
                     toast("This mesh has damage the repair tool can't fix yet — cutting will warn before proceeding.");
+                    repairWatertight = false;
+                    repairModel = pieces[0];
                     return;
                 }
 
@@ -458,6 +476,8 @@
                     }
                     return;
                 }
+                repairWatertight = true;
+                repairModel = pieces[0];
                 toast(window.CurveCut.repair.message(result));
             } catch (err) {
                 console.error("Repair failed:", err);
@@ -467,6 +487,8 @@
             } finally {
                 ops.end(op);
                 progress.hide();
+                // lets the density dialog wait for the load-time repair
+                dispatchRepairChecked(repairModel, automatic, repairWatertight);
             }
         };
         setTimeout(run, 60);

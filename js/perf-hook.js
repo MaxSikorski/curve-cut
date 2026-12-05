@@ -45,6 +45,8 @@
 
             stage = "simplify";
             const simplified = once("curvecut:pieces-changed");
+            await waitFor(() => !document.getElementById("simplify-go").disabled
+                && CC.density.state() === "ready", "density Apply ready", 60000);
             document.getElementById("simplify-go").click();
             await simplified;
             await sleep(800); // let the scheduled post-simplify check settle too

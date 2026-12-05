@@ -14,6 +14,7 @@ Without the browser a check prints SKIPPED with that command; with `CURVECUT_REQ
 | `check_js_syntax.py` | Every `js/*.js` parses | no browser |
 | `check_offline.py` | The double-click rule: no external URLs or module scripts, every local reference exists | no browser |
 | `check_smoke.py` | The app starts and loads a model with no page errors (`--root DIR` tests another tree, e.g. a release) | fast |
+| `check_density.py` | The heavy-model density dialog through the real app (`tests/density-test.html`) | heavy |
 | `check_pen.py`, `check_units.py` | Pen math; units and orientation | fast |
 | `check_api.py` | The page API step A1 (`CC.api` reading tools): tool list parses in Python, `tests/api-test.html`, and the real app answers `invoke` | medium |
 | `check_hollow_panel.py` | The Hollow panel driven through the real app (preview, Confirm, undo, cancel, saved settings) and Big Print on a confirmed hollow (refusals, size lock, exported hollow parts, manifest, phone and tablet reach) | medium |

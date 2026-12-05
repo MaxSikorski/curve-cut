@@ -421,9 +421,22 @@
     <div class="modal" id="simplify-modal" role="dialog" aria-modal="true" aria-labelledby="simplify-title">
         <h2 class="modal-title" id="simplify-title">This model is heavy</h2>
         <p class="modal-text" id="simplify-text"></p>
+        <p class="density-status" id="density-status" role="status" aria-live="polite"></p>
+        <div class="density-row sc-row">
+            <input type="range" id="density-slider" min="0" max="1000" step="any" aria-label="Triangles to keep">
+            <input type="text" id="density-count" inputmode="numeric" aria-label="Triangles to keep">
+            <span class="sc-unit">triangles</span>
+        </div>
+        <p class="density-readout" id="density-readout"></p>
+        <p class="density-heavy">
+            <label for="density-heavy-at">Ask when a model has more than</label>
+            <input type="text" id="density-heavy-at" inputmode="numeric">
+            triangles
+            <span class="density-heavy-hint">0 or blank = never ask</span>
+        </p>
         <div class="modal-actions">
             <button class="btn secondary-btn" id="simplify-keep">Keep original</button>
-            <button class="btn primary-btn" id="simplify-go">Simplify</button>
+            <button class="btn primary-btn" id="simplify-go">Apply</button>
         </div>
     </div>
 

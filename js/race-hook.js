@@ -207,6 +207,8 @@
             const before = trisOf(original);
             assert(before > 500000, `simplify fixture has only ${before} triangles`);
 
+            await waitFor(() => !document.getElementById("simplify-go").disabled
+                && CC.density.state() === "ready", "density Apply ready", 180000);
             document.getElementById("simplify-go").click();
             await waitFor(() => CC.ops.busyName() === "simplify", "simplify token");
             newBtn.click();

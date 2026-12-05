@@ -1,0 +1,633 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <title>RUNNING</title>
+    <style>iframe { width: 1280px; height: 800px; border: 0; }</style>
+</head>
+<body>
+<pre id="log"></pre>
+<iframe id="app"></iframe>
+<script>
+/* Mesh density load dialog in the real app. Run via tools/check_density.py. */
+(() => {
+    "use strict";
+    const frame = document.getElementById("app");
+    try { localStorage.setItem("curvecut-tour", "done"); } catch (_) { /* ignore */ }
+    frame.src = "../index.html";
+    const log = (message) => { document.getElementById("log").textContent += message + "\n"; };
+    const fails = [];
+    const check = (name, condition, detail = "") => {
+        log(`${condition ? "ok  " : "FAIL"} ${name}${detail ? " — " + detail : ""}`);
+        if (!condition) fails.push(name);
+    };
+    const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+    const waitFor = async (test, timeout = 8000) => {
+        const deadline = performance.now() + timeout;
+        while (performance.now() < deadline) {
+            try { if (test()) return true; } catch (_) { /* frame loading */ }
+            await sleep(10);
+        }
+        try { return !!test(); } catch (_) { return false; }
+    };
+
+    const onlyParam = new URLSearchParams(location.search).get("only");
+    const onlySet = onlyParam
+        ? new Set(onlyParam.split(",").map((s) => Number(s.trim())).filter((n) => n > 0))
+        : null;
+    const run = (n) => !onlySet || onlySet.has(n);
+
+    const pageErrors = [];
+    let win, doc, CC, THREE_;
+    const $ = (id) => doc.getElementById(id);
+    const visible = (id) => {
+        const el = $(id);
+        if (!el || el.hidden) return false;
+        const cs = win.getComputedStyle(el);
+        return cs.display !== "none" && cs.visibility !== "hidden" && parseFloat(cs.opacity) > 0.5;
+    };
+    const triCount = (geometry) => {
+        const index = geometry.getIndex();
+        return (index ? index.count : geometry.attributes.position.count) / 3;
+    };
+    const heavy = () => new win.THREE.TorusKnotGeometry(60, 20, 1500, 200).toNonIndexed();
+    const light = () => new win.THREE.TorusKnotGeometry(60, 20, 400, 100).toNonIndexed();
+    const LIGHT_TRIANGLES = 80_000;
+    const LIGHT_HEAVY_AT = "50000";
+    const clearDensityStorage = () => {
+        try {
+            win.localStorage.removeItem("curvecut.density.last");
+            win.localStorage.removeItem("curvecut.density.heavyAt");
+        } catch (_) { /* ignore */ }
+    };
+    const setHeavyAtStorage = (value) => {
+        try { win.localStorage.setItem("curvecut.density.heavyAt", value); } catch (_) { /* ignore */ }
+    };
+    const loadLight = async (name) => {
+        setHeavyAtStorage(LIGHT_HEAVY_AT);
+        await waitFor(() => !CC.ops.busy(), 180000);
+        CC.loadGeometry(light(), name || `light-test-${performance.now()}.stl`);
+        await waitFor(() => visible("simplify-modal"), 10000);
+    };
+    const snap = (v) => {
+        const p = 10 ** (Math.floor(Math.log10(v)) - 1);
+        return Math.round(v / p) * p;
+    };
+    const testReadout = (count, original) => {
+        const raw = 100 * count / original;
+        const rounded = Math.round(raw);
+        const pct = (rounded === 0 && raw > 0 && raw < 1) ? "<1%" : `${rounded}%`;
+        const mb = (84 + 50 * count) / 1e6;
+        const mbText = mb < 10 ? mb.toFixed(1) : String(Math.round(mb));
+        return `${pct} · ≈ ${mbText} MB`;
+    };
+    const typeCount = async (value) => {
+        const el = $("density-count");
+        el.focus();
+        el.value = String(value);
+        el.dispatchEvent(new win.Event("input", { bubbles: true }));
+        el.dispatchEvent(new win.KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+        el.dispatchEvent(new win.Event("change", { bubbles: true }));
+        await sleep(50);
+    };
+    const waitReady = async () => {
+        if (!await waitFor(() => CC.density.state() === "ready"
+            && !$("simplify-go").disabled, 180000)) {
+            throw new Error("density dialog did not become ready");
+        }
+    };
+    const loadHeavy = async () => {
+        await waitFor(() => !CC.ops.busy(), 180000);
+        CC.loadGeometry(heavy(), `heavy-test-${performance.now()}.stl`);
+        await waitFor(() => visible("simplify-modal"), 10000);
+    };
+    const closeDonate = async () => {
+        if (!visible("donate-modal")) return;
+        $("donate-close").click();
+        await waitFor(() => !visible("donate-modal"), 3000);
+    };
+    const closeDialog = async () => {
+        if (!visible("simplify-modal")) return;
+        $("simplify-keep").click();
+        await waitFor(() => !visible("simplify-modal"), 5000);
+    };
+    const undoCount = () => CC.history.memoryReport().undoEntries;
+    const toast = () => $("toast-live").textContent;
+
+    const attach = async () => {
+        await waitFor(() => frame.contentWindow && frame.contentWindow.CurveCut && frame.contentWindow.THREE,
+            60000);
+        win = frame.contentWindow;
+        doc = win.document;
+        CC = win.CurveCut;
+        THREE_ = win.THREE;
+        win.addEventListener("error", (e) => pageErrors.push(e.message));
+        win.addEventListener("unhandledrejection", (e) => pageErrors.push(String(e.reason)));
+        await closeDonate();
+    };
+
+    const reloadFrame = async (hookNewWindow) => {
+        const oldCC = CC;
+        await new Promise((resolve) => {
+            frame.addEventListener("load", function onReload() {
+                frame.removeEventListener("load", onReload);
+                if (hookNewWindow) hookNewWindow(frame.contentWindow);
+                resolve();
+            });
+            frame.src = frame.src;
+        });
+        await sleep(500);
+        if (!await waitFor(() => frame.contentWindow && frame.contentWindow.CurveCut
+            && frame.contentWindow.CurveCut !== oldCC, 30000)) {
+            throw new Error("iframe reload did not produce a fresh CurveCut");
+        }
+        await attach();
+    };
+
+    const waitRepairChecked = async (timeout = 180000) => {
+        await new Promise((resolve, reject) => {
+            const timer = setTimeout(() => reject(new Error("repair-checked timed out")), timeout);
+            win.addEventListener("curvecut:repair-checked", () => {
+                clearTimeout(timer);
+                resolve();
+            }, { once: true });
+        });
+    };
+
+    const waitTokensAtMost = async (baseline, timeout = 10000) => {
+        if (!await waitFor(() => CC.memoryReport().workerCacheTokenCount <= baseline, timeout)) {
+            throw new Error(`tokens still above baseline after ${timeout} ms`);
+        }
+        return CC.memoryReport().workerCacheTokenCount;
+    };
+    const waitTokensSettle = async (timeout = 180000) => {
+        let stableMs = 0;
+        let last = CC.memoryReport().workerCacheTokenCount;
+        const deadline = performance.now() + timeout;
+        while (performance.now() < deadline) {
+            await sleep(100);
+            const now = CC.memoryReport().workerCacheTokenCount;
+            if (now === last) stableMs += 100;
+            else { stableMs = 0; last = now; }
+            if (stableMs >= 1000) return last;
+        }
+        throw new Error("worker cache token count did not settle");
+    };
+
+    /** One-piece “cut” swap (cut.js keep-one-side path) so pieces-changed can use source cut. */
+    const simulateCutOnePiece = () => {
+        const src = CC.pieces[0];
+        const geom = src.geometry;
+        CC.pieces.splice(CC.pieces.indexOf(src), 1);
+        CC.scene.remove(src);
+        const mesh = new THREE_.Mesh(geom, src.material);
+        mesh.name = `${src.name} · 2`;
+        mesh.visible = src.visible;
+        CC.scene.add(mesh);
+        CC.pieces.push(mesh);
+        win.dispatchEvent(new win.CustomEvent("curvecut:pieces-changed", { detail: { source: "cut" } }));
+    };
+
+    let testsStarted = false;
+
+    frame.addEventListener("load", () => {
+        if (testsStarted) return;
+        testsStarted = true;
+        (async () => {
+        try {
+            await attach();
+
+            if (run(1)) {
+                clearDensityStorage();
+                await loadHeavy();
+                check("heavy model opens the density dialog", visible("simplify-modal")
+                    && $("density-slider") && $("density-count"));
+                check("heavy model opens the density dialog — initial count",
+                    $("density-count").value === "375,000",
+                    $("density-count").value);
+                await closeDialog();
+            }
+
+            if (run(2)) {
+                clearDensityStorage();
+                await waitFor(() => !CC.ops.busy(), 180000);
+                CC.loadGeometry(heavy(), "heavy-test-2.stl");
+                await waitFor(() => visible("simplify-modal"), 10000);
+                check("dialog waits for the load-time repair — checking",
+                    CC.density.state() === "checking" && $("simplify-go").disabled
+                    && $("density-status").textContent === "Checking the mesh…");
+                await waitReady();
+                check("dialog waits for the load-time repair — ready", !$("simplify-go").disabled);
+                await closeDialog();
+            }
+
+            if (run(3)) {
+                clearDensityStorage();
+                await loadLight("light-test-3.stl");
+                if (!await waitFor(() => CC.density.state() === "checking", 5000)) {
+                    throw new Error("expected checking state");
+                }
+                win.dispatchEvent(new win.CustomEvent("curvecut:repair-checked", {
+                    detail: { model: CC.pieces[0], automatic: true, watertight: false },
+                }));
+                await sleep(100);
+                const beforeTris = triCount(CC.pieces[0].geometry);
+                check("refuses when the repair leaves holes", CC.density.state() === "refused"
+                    && $("simplify-go").hidden
+                    && $("density-status").textContent.includes("can't be simplified safely"));
+                await closeDialog();
+                check("refuses when the repair leaves holes — model untouched",
+                    triCount(CC.pieces[0].geometry) === beforeTris);
+                await waitFor(() => !CC.ops.busy(), 180000);
+                clearDensityStorage();
+            }
+
+            const lightMin = 10000;
+            const lightMax = LIGHT_TRIANGLES;
+            if (run(4) || run(5) || run(6)) {
+                clearDensityStorage();
+                await loadLight("light-test-4.stl");
+                await waitReady();
+            }
+
+            if (run(4)) {
+                const typed = 35000;
+                await typeCount(String(typed));
+                const expectedPos = 1000 * Math.log(typed / lightMin) / Math.log(lightMax / lightMin);
+                const expectedReadout = testReadout(typed, lightMax);
+                check("typed count is exact and moves the slider",
+                    $("density-count").value === typed.toLocaleString()
+                    && Math.abs(Number($("density-slider").value) - expectedPos) < 0.001,
+                    `pos ${$("density-slider").value} vs ${expectedPos}`);
+                check("typed count is exact and moves the slider — readout",
+                    $("density-readout").textContent === expectedReadout,
+                    $("density-readout").textContent);
+            }
+
+            if (run(5)) {
+                await typeCount("5000");
+                check("typed count clamps to the range — low", $("density-count").value === "10,000");
+                await typeCount("9999999");
+                check("typed count clamps to the range — high",
+                    $("density-count").value === lightMax.toLocaleString());
+                const prev = $("density-count").value;
+                await typeCount("abc");
+                check("typed count clamps to the range — invalid", $("density-count").value === prev);
+            }
+
+            if (run(6)) {
+                const slider = $("density-slider");
+                slider.value = "500";
+                slider.dispatchEvent(new win.Event("input", { bubbles: true }));
+                const expectedSnap = snap(lightMin * (lightMax / lightMin) ** 0.5);
+                check("dragging snaps to two significant figures", $("density-count").value
+                    === expectedSnap.toLocaleString(), `${$("density-count").value} vs ${expectedSnap}`);
+                slider.value = "0";
+                slider.dispatchEvent(new win.Event("input", { bubbles: true }));
+                check("dragging snaps to two significant figures — min", $("density-count").value === "10,000");
+                slider.value = "1000";
+                slider.dispatchEvent(new win.Event("input", { bubbles: true }));
+                check("dragging snaps to two significant figures — max",
+                    $("density-count").value === lightMax.toLocaleString());
+            }
+
+            if (run(4) || run(5) || run(6)) {
+                await closeDialog();
+                clearDensityStorage();
+            }
+
+            if (run(7)) {
+                clearDensityStorage();
+                setHeavyAtStorage("700000");
+                await waitFor(() => !CC.ops.busy(), 180000);
+                CC.loadGeometry(light(), "light-test-7a.stl");
+                await waitRepairChecked();
+                check("threshold above the model size skips the dialog — no modal", !CC.density.isOpen());
+                let storedHeavy;
+                try { storedHeavy = win.localStorage.getItem("curvecut.density.heavyAt"); } catch (_) { storedHeavy = null; }
+                check("threshold above the model size skips the dialog", storedHeavy === "700000");
+                setHeavyAtStorage("0");
+                await waitFor(() => !CC.ops.busy(), 180000);
+                CC.loadGeometry(light(), "light-test-7b.stl");
+                await waitRepairChecked();
+                check("threshold above the model size skips the dialog — never ask", !CC.density.isOpen());
+                clearDensityStorage();
+            }
+
+            if (run(8)) {
+                clearDensityStorage();
+                await waitFor(() => !CC.ops.busy(), 180000);
+                await loadHeavy();
+                await waitReady();
+                await typeCount("200000");
+                const undosBefore = undoCount();
+                await waitTokensSettle();
+                const tokensBefore = CC.memoryReport().workerCacheTokenCount;
+                const simplified = new Promise((resolve) => {
+                    win.addEventListener("curvecut:pieces-changed",
+                        (e) => { if (e.detail && e.detail.source === "simplify") resolve(); }, { once: true });
+                });
+                $("simplify-go").click();
+                if (!await waitFor(() => CC.ops.busyName() === "simplify", 30000)) {
+                    throw new Error("simplify did not start");
+                }
+                $("new-btn").click();
+                check("Apply simplifies in the worker with one undo step — start new refused",
+                    toast().includes("operation is still running"));
+                await simplified;
+                await waitFor(() => !CC.ops.busy(), 120000);
+                const afterTris = triCount(CC.pieces[0].geometry);
+                check("Apply simplifies in the worker with one undo step — triangle band",
+                    afterTris >= 170000 && afterTris <= 200000, String(afterTris));
+                check("Apply simplifies in the worker with one undo step — undo entries",
+                    undoCount() === undosBefore + 1, `${undoCount()} vs ${undosBefore + 1}`);
+                check("Apply simplifies in the worker with one undo step — toast",
+                    toast().includes("asked 200,000"));
+                const tokensAfter = await waitTokensAtMost(tokensBefore);
+                check("Apply simplifies in the worker with one undo step — token released",
+                    tokensAfter === tokensBefore,
+                    `${tokensAfter} vs ${tokensBefore}`);
+                CC.history.undo();
+                check("Apply simplifies in the worker with one undo step — undo restores",
+                    Math.round(triCount(CC.pieces[0].geometry)) === 600000);
+            }
+
+            if (run(9)) {
+                clearDensityStorage();
+                await loadLight("light-test-9.stl");
+                await waitReady();
+                const applyTarget9 = 50000;
+                await typeCount(String(applyTarget9));
+                let longest = 0;
+                const observer = new win.PerformanceObserver((list) => {
+                    for (const entry of list.getEntries()) {
+                        if (entry.duration > longest) longest = entry.duration;
+                    }
+                });
+                observer.observe({ entryTypes: ["longtask"] });
+                $("simplify-go").click();
+                await waitFor(() => !CC.ops.busy(), 120000);
+                observer.disconnect();
+                log(`info  Apply never blocks the page for long — longest longtask ${longest.toFixed(1)} ms`);
+                clearDensityStorage();
+            }
+
+            if (run(10)) {
+                clearDensityStorage();
+                await waitFor(() => !CC.ops.busy(), 180000);
+                const workerBefore = CC.compute._worker;
+                await loadLight("light-test-10.stl");
+                await waitReady();
+                const undos10 = undoCount();
+                const tris10 = triCount(CC.pieces[0].geometry);
+                await waitTokensSettle();
+                const tokensBefore10 = CC.memoryReport().workerCacheTokenCount;
+                const cancelTarget10 = 20000;
+                await typeCount(String(cancelTarget10));
+                let keepClicked = false;
+                const watchApplying = setInterval(() => {
+                    if (!keepClicked && CC.density.state() === "applying") {
+                        keepClicked = true;
+                        $("simplify-keep").click();
+                    }
+                }, 20);
+                $("simplify-go").click();
+                if (!await waitFor(() => keepClicked, 120000)) {
+                    clearInterval(watchApplying);
+                    throw new Error("Keep original was not clicked during applying");
+                }
+                clearInterval(watchApplying);
+                if (!await waitFor(() => !CC.ops.busy(), 10000)) {
+                    throw new Error("ops did not idle within 10 s after Keep");
+                }
+                check("Keep original during Apply stops it — triangles",
+                    triCount(CC.pieces[0].geometry) === tris10);
+                check("Keep original during Apply stops it — undo",
+                    undoCount() === undos10);
+                const workerRecycled = CC.compute._worker !== workerBefore;
+                check("Keep original during Apply stops it — worker",
+                    !workerRecycled
+                    || CC.memoryReport().lastRecycleReason === "worker-wasm-threshold",
+                    workerRecycled ? CC.memoryReport().lastRecycleReason : "unchanged");
+                const tokensAfter10 = await waitTokensAtMost(tokensBefore10, 10000);
+                check("Keep original during Apply stops it — token released",
+                    tokensAfter10 <= tokensBefore10);
+                check("Keep original during Apply stops it — dialog closed", !CC.density.isOpen());
+                check("Keep original during Apply stops it — no failed toast",
+                    !toast().toLowerCase().includes("failed"), toast());
+                const followTarget10 = 50000;
+                await loadLight("light-test-10b.stl");
+                await waitReady();
+                await typeCount(String(followTarget10));
+                $("simplify-go").click();
+                await waitFor(() => !CC.ops.busy(), 120000);
+                check("Keep original during Apply stops it — following Apply works",
+                    triCount(CC.pieces[0].geometry) < tris10);
+                clearDensityStorage();
+            }
+
+            if (run(11)) {
+                await reloadFrame();
+                clearDensityStorage();
+                const remembered = 50000;
+                try { win.localStorage.setItem("curvecut.density.last", String(remembered)); } catch (_) { /* ignore */ }
+                await loadLight("light-test-11.stl");
+                await waitReady();
+                check("remembered count pre-fills after reload",
+                    $("density-count").value === remembered.toLocaleString()
+                    && Math.round(triCount(CC.pieces[0].geometry)) === LIGHT_TRIANGLES);
+                const thresholdStored = 60000;
+                $("density-heavy-at").value = String(thresholdStored);
+                $("density-heavy-at").dispatchEvent(new win.Event("change", { bubbles: true }));
+                await closeDialog();
+                await reloadFrame();
+                await waitFor(() => !CC.ops.busy(), 180000);
+                CC.loadGeometry(light(), "light-test-11b.stl");
+                await waitFor(() => visible("simplify-modal"), 10000);
+                await waitReady();
+                check("remembered count pre-fills after reload — threshold display",
+                    $("density-heavy-at").value === thresholdStored.toLocaleString(),
+                    $("density-heavy-at").value);
+                await closeDialog();
+                clearDensityStorage();
+            }
+
+            if (run(12)) {
+                await reloadFrame();
+                // the dialog reads storage at each open, so blocking it on the live page before the load is enough
+                Object.defineProperty(win, "localStorage", {
+                    configurable: true, get() { throw new Error("blocked"); },
+                });
+                let blocked = false;
+                try { void win.localStorage; } catch (_) { blocked = true; }
+                check("works with storage blocked — storage really throws", blocked);
+                const errorsBefore12 = pageErrors.length;
+                await waitFor(() => !CC.ops.busy(), 180000);
+                // Blocked storage cannot set heavyAt; default 500k threshold needs the 600k fixture to open.
+                CC.loadGeometry(heavy(), "heavy-blocked.stl");
+                await waitFor(() => visible("simplify-modal"), 10000);
+                await waitReady();
+                check("works with storage blocked — prefill",
+                    $("density-count").value === "375,000");
+                await typeCount("200000");
+                $("simplify-go").click();
+                await waitFor(() => !CC.ops.busy(), 120000);
+                check("works with storage blocked — apply",
+                    triCount(CC.pieces[0].geometry) < 600000);
+                check("works with storage blocked — no page errors", pageErrors.length === errorsBefore12,
+                    pageErrors.slice(errorsBefore12).join(" | "));
+            }
+
+            if (run(13)) {
+                await reloadFrame();
+                let demotionErrors = 0;
+                for (let attempt = 0; attempt < 2; attempt++) {
+                    try {
+                        await CC.compute.run("__test_runtime_error__", {});
+                    } catch (_) {
+                        demotionErrors++;
+                    }
+                }
+                // the two errors above are forced on purpose to enter degraded mode; they are not page errors
+                for (let i = pageErrors.length - 1; i >= 0; i--) {
+                    if (/forced runtime worker error/.test(pageErrors[i])) pageErrors.splice(i, 1);
+                }
+                check("degraded mode applies on the main thread — entered",
+                    demotionErrors === 2 && CC.compute.degraded, `${demotionErrors}`);
+                clearDensityStorage();
+                await loadLight("light-degraded.stl");
+                await waitReady();
+                const undos13 = undoCount();
+                const degradedTarget = 60000;
+                await typeCount(String(degradedTarget));
+                $("simplify-go").click();
+                await waitFor(() => !CC.ops.busy(), 180000);
+                const got13 = triCount(CC.pieces[0].geometry);
+                const bandLow13 = Math.round(0.85 * degradedTarget);
+                check("degraded mode applies on the main thread — band",
+                    got13 >= bandLow13 && got13 <= degradedTarget, String(got13));
+                check("degraded mode applies on the main thread — undo",
+                    undoCount() === undos13 + 1);
+                check("degraded mode applies on the main thread — restore",
+                    await CC.compute.recycle() && !CC.compute.degraded);
+                clearDensityStorage();
+            }
+
+            if (run(14)) {
+                clearDensityStorage();
+                await waitFor(() => !CC.ops.busy(), 180000);
+                const light = new THREE_.SphereGeometry(100, 32, 32).toNonIndexed();
+                const lightTris = triCount(light);
+                CC.loadGeometry(light, "light-sphere.stl");
+                await sleep(2000);
+                await waitFor(() => !CC.ops.busy(), 180000);
+                check("light model never asks", lightTris < 50000 && !visible("simplify-modal"),
+                    `${lightTris} tris`);
+            }
+
+            if (run(15)) {
+                clearDensityStorage();
+                setHeavyAtStorage("700000");
+                await waitFor(() => !CC.ops.busy(), 180000);
+                CC.loadGeometry(light(), "light-test-15.stl");
+                await waitRepairChecked();
+                if (visible("simplify-modal")) await closeDialog();
+                setHeavyAtStorage(LIGHT_HEAVY_AT);
+                await waitFor(() => !CC.ops.busy(), 180000);
+                simulateCutOnePiece();
+                if (!await waitFor(() => CC.density.isOpen(), 5000)) {
+                    throw new Error("cut did not open the density dialog");
+                }
+                check("dialog opened by a cut does not wait for a repair — not checking",
+                    CC.density.state() !== "checking");
+                if (!await waitFor(() => CC.density.state() === "ready", 5000)) {
+                    throw new Error("cut-opened dialog did not reach ready within 5 s");
+                }
+                check("dialog opened by a cut does not wait for a repair — ready",
+                    CC.density.state() === "ready");
+                await closeDialog();
+                clearDensityStorage();
+            }
+
+            if (run(16)) {
+                clearDensityStorage();
+                await loadLight("light-test-16.stl");
+                await waitReady();
+                const beforeTris = triCount(CC.pieces[0].geometry);
+                const realRun = CC.compute.run.bind(CC.compute);
+                CC.compute.run = function (op, payload, options) {
+                    if (op === "prime") return Promise.reject(new Error("Manifold rejected mesh"));
+                    return realRun(op, payload, options);
+                };
+                try {
+                    $("simplify-go").click();
+                    await waitFor(() => !CC.ops.busy(), 120000);
+                    check("a mesh the worker refuses shows the watertight message — toast",
+                        toast().includes("isn't watertight"), toast());
+                    check("a mesh the worker refuses shows the watertight message — unchanged",
+                        triCount(CC.pieces[0].geometry) === beforeTris);
+                } finally {
+                    CC.compute.run = realRun;
+                }
+                await closeDialog();
+                clearDensityStorage();
+            }
+
+            if (run(17)) {
+                clearDensityStorage();
+                await waitFor(() => !CC.ops.busy(), 180000);
+                await loadLight("light-test-17.stl");
+                await waitReady();
+                const undos17 = undoCount();
+                const tris17 = triCount(CC.pieces[0].geometry);
+                await waitTokensSettle();
+                const tokensBefore17 = CC.memoryReport().workerCacheTokenCount;
+                await typeCount("50000");
+                const realRun17 = CC.compute.run.bind(CC.compute);
+                CC.compute.run = async function wrappedRun(op, payload, options) {
+                    const result = await realRun17(op, payload, options);
+                    if (op === "prime") $("simplify-keep").click();
+                    return result;
+                };
+                try {
+                    $("simplify-go").click();
+                    await waitFor(() => !CC.ops.busy(), 120000);
+                    check("Keep during the prime releases the token — triangles",
+                        triCount(CC.pieces[0].geometry) === tris17);
+                    check("Keep during the prime releases the token — undo",
+                        undoCount() === undos17);
+                    const tokensAfter17 = await waitTokensAtMost(tokensBefore17, 10000);
+                    check("Keep during the prime releases the token — token released",
+                        tokensAfter17 <= tokensBefore17);
+                    check("Keep during the prime releases the token — dialog closed",
+                        !CC.density.isOpen());
+                    check("Keep during the prime releases the token — ops idle",
+                        !CC.ops.busy());
+                } finally {
+                    CC.compute.run = realRun17;
+                }
+                clearDensityStorage();
+            }
+
+        } catch (err) {
+            check("uncaught test error", false, err && err.message ? err.message : String(err));
+        }
+
+        // test 13 forces two worker errors on purpose; they can arrive after it ends
+        if (run(13)) {
+            for (let i = pageErrors.length - 1; i >= 0; i--) {
+                if (/forced runtime worker error/.test(pageErrors[i])) pageErrors.splice(i, 1);
+            }
+        }
+        for (const err of pageErrors) log(`FAIL page error — ${err}`);
+        const title = fails.length || pageErrors.length
+            ? `FAIL: ${fails.length ? fails.join(", ") : "page errors"}`
+            : "PASS";
+        document.title = title;
+        if (title === "PASS") log("PASS");
+        })();
+    });
+})();
+</script>
+</body>
+</html>

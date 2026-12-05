@@ -287,32 +287,35 @@
             return token;
         };
 
-        let token;
+        // one finally releases every token primed here, whichever await a cancel lands on
         try {
-            token = await primeOnce();
-        } catch (err) {
-            if (err && err.name === "ComputeCancelled") throw err;
-            if (err && err.message === "CC.compute is busy") throw err;
-            throw new Error("not-watertight");
-        }
-        throwIfCancelled();
-        let result;
-        try {
-            result = await CC.compute.requestSimplify(token, target);
-        } catch (err) {
-            if (err && typeof err.message === "string"
-                && err.message.startsWith("Unknown compute cache token")) {
+            let token;
+            try {
                 token = await primeOnce();
-                throwIfCancelled();
-                result = await CC.compute.requestSimplify(token, target);
-            } else {
-                throw err;
+            } catch (err) {
+                if (err && err.name === "ComputeCancelled") throw err;
+                if (err && err.message === "CC.compute is busy") throw err;
+                throw new Error("not-watertight");
             }
+            throwIfCancelled();
+            let result;
+            try {
+                result = await CC.compute.requestSimplify(token, target);
+            } catch (err) {
+                if (err && typeof err.message === "string"
+                    && err.message.startsWith("Unknown compute cache token")) {
+                    token = await primeOnce();
+                    throwIfCancelled();
+                    result = await CC.compute.requestSimplify(token, target);
+                } else {
+                    throw err;
+                }
+            }
+            throwIfCancelled();
+            return result;
         } finally {
             for (const entry of primed) await releaseToken(entry);
         }
-        throwIfCancelled();
-        return result;
     }
 
     async function apply() {

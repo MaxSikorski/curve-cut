@@ -488,13 +488,17 @@
                         demotionErrors++;
                     }
                 }
+                // the two errors above are forced on purpose to enter degraded mode; they are not page errors
+                for (let i = pageErrors.length - 1; i >= 0; i--) {
+                    if (/forced runtime worker error/.test(pageErrors[i])) pageErrors.splice(i, 1);
+                }
                 check("degraded mode applies on the main thread — entered",
                     demotionErrors === 2 && CC.compute.degraded, `${demotionErrors}`);
                 clearDensityStorage();
                 await loadLight("light-degraded.stl");
                 await waitReady();
                 const undos13 = undoCount();
-                const degradedTarget = 50000;
+                const degradedTarget = 60000;
                 await typeCount(String(degradedTarget));
                 $("simplify-go").click();
                 await waitFor(() => !CC.ops.busy(), 180000);
@@ -609,6 +613,12 @@
             check("uncaught test error", false, err && err.message ? err.message : String(err));
         }
 
+        // test 13 forces two worker errors on purpose; they can arrive after it ends
+        if (run(13)) {
+            for (let i = pageErrors.length - 1; i >= 0; i--) {
+                if (/forced runtime worker error/.test(pageErrors[i])) pageErrors.splice(i, 1);
+            }
+        }
         for (const err of pageErrors) log(`FAIL page error — ${err}`);
         const title = fails.length || pageErrors.length
             ? `FAIL: ${fails.length ? fails.join(", ") : "page errors"}`

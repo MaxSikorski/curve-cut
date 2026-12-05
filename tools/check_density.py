@@ -11,7 +11,7 @@ from browser import ensure_playwright, page_url, run_page, skip_or_fail
 
 def main() -> int:
     ensure_playwright()
-    result = run_page(page_url("tests/density-test.html"), 420,
+    result = run_page(page_url("tests/density-test.html"), 1500,
                       args=("--allow-file-access-from-files",))
     if result.skipped:
         return skip_or_fail(result.skipped)

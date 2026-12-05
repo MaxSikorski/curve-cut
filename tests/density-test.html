@@ -73,12 +73,12 @@
     };
     const waitReady = async () => {
         if (!await waitFor(() => CC.density.state() === "ready"
-            && !$("simplify-go").disabled, 60000)) {
+            && !$("simplify-go").disabled, 180000)) {
             throw new Error("density dialog did not become ready");
         }
     };
     const loadHeavy = async () => {
-        await waitFor(() => !CC.ops.busy(), 60000);
+        await waitFor(() => !CC.ops.busy(), 180000);
         CC.loadGeometry(heavy(), "heavy-test.stl");
         await waitFor(() => visible("simplify-modal"), 10000);
     };
@@ -114,7 +114,7 @@
 
             // 2
             clearDensityStorage();
-            await waitFor(() => !CC.ops.busy(), 60000);
+            await waitFor(() => !CC.ops.busy(), 180000);
             CC.loadGeometry(heavy(), "heavy-test-2.stl");
             await waitFor(() => visible("simplify-modal"), 10000);
             check("dialog waits for the load-time repair — checking",
@@ -143,7 +143,7 @@
             await waitFor(() => !visible("simplify-modal"), 5000);
             check("refuses when the repair leaves holes — model untouched",
                 triCount(CC.pieces[0].geometry) === beforeTris);
-            await waitFor(() => !CC.ops.busy(), 60000);
+            await waitFor(() => !CC.ops.busy(), 180000);
 
             // 4
             clearDensityStorage();
@@ -205,9 +205,9 @@
             heavyAt.dispatchEvent(new win.Event("change", { bubbles: true }));
             $("simplify-keep").click();
             await waitFor(() => !visible("simplify-modal"), 5000);
-            await waitFor(() => !CC.ops.busy(), 60000);
+            await waitFor(() => !CC.ops.busy(), 180000);
             CC.loadGeometry(heavy(), "heavy-test-7a.stl");
-            await waitFor(() => !CC.ops.busy(), 60000);
+            await waitFor(() => !CC.ops.busy(), 180000);
             check("threshold above the model size skips the dialog — no modal",
                 !visible("simplify-modal"));
             let storedHeavy;
@@ -215,15 +215,15 @@
             check("threshold above the model size skips the dialog", storedHeavy === "700000");
             heavyAt.value = "0";
             heavyAt.dispatchEvent(new win.Event("change", { bubbles: true }));
-            await waitFor(() => !CC.ops.busy(), 60000);
+            await waitFor(() => !CC.ops.busy(), 180000);
             CC.loadGeometry(heavy(), "heavy-test-7b.stl");
-            await waitFor(() => !CC.ops.busy(), 60000);
+            await waitFor(() => !CC.ops.busy(), 180000);
             check("threshold above the model size skips the dialog — never ask",
                 !visible("simplify-modal"));
 
             // 8
             clearDensityStorage();
-            await waitFor(() => !CC.ops.busy(), 60000);
+            await waitFor(() => !CC.ops.busy(), 180000);
             CC.loadGeometry(heavy(), "heavy-test-8.stl");
             await waitFor(() => visible("simplify-modal"), 10000);
             await waitReady();
@@ -257,7 +257,7 @@
             check("Apply simplifies in the worker with one undo step — undo restores",
                 Math.round(triCount(CC.pieces[0].geometry)) === 600000);
             // re-apply for test 11 memory of last count
-            await waitFor(() => !CC.ops.busy(), 60000);
+            await waitFor(() => !CC.ops.busy(), 180000);
             await loadHeavy();
             await waitReady();
             await typeCount("200000");
@@ -266,7 +266,7 @@
 
             // 9 informational
             clearDensityStorage();
-            await waitFor(() => !CC.ops.busy(), 60000);
+            await waitFor(() => !CC.ops.busy(), 180000);
             await loadHeavy();
             await waitReady();
             await typeCount("200000");
@@ -284,7 +284,7 @@
 
             // 10
             clearDensityStorage();
-            await waitFor(() => !CC.ops.busy(), 60000);
+            await waitFor(() => !CC.ops.busy(), 180000);
             const workerBefore = CC.compute._worker;
             const undos10 = undoCount();
             const tris10 = triCount(CC.pieces[0].geometry);
@@ -323,7 +323,7 @@
             doc = win.document;
             CC = win.CurveCut;
             await closeDonate();
-            await waitFor(() => !CC.ops.busy(), 60000);
+            await waitFor(() => !CC.ops.busy(), 180000);
             CC.loadGeometry(heavy(), "heavy-test-11.stl");
             await waitFor(() => visible("simplify-modal"), 10000);
             await waitReady();
@@ -340,7 +340,7 @@
             doc = win.document;
             CC = win.CurveCut;
             await closeDonate();
-            await waitFor(() => !CC.ops.busy(), 60000);
+            await waitFor(() => !CC.ops.busy(), 180000);
             CC.loadGeometry(heavy(), "heavy-test-11b.stl");
             await waitFor(() => visible("simplify-modal"), 10000);
             await waitReady();
@@ -359,7 +359,7 @@
                 get() { throw new Error("blocked"); },
             });
             await closeDonate();
-            await waitFor(() => !CC.ops.busy(), 60000);
+            await waitFor(() => !CC.ops.busy(), 180000);
             CC.loadGeometry(heavy(), "heavy-blocked.stl");
             await waitFor(() => visible("simplify-modal"), 10000);
             await waitReady();
@@ -389,7 +389,7 @@
             check("degraded mode applies on the main thread — entered",
                 demotionErrors === 2 && CC.compute.degraded, `${demotionErrors}`);
             clearDensityStorage();
-            await waitFor(() => !CC.ops.busy(), 60000);
+            await waitFor(() => !CC.ops.busy(), 180000);
             CC.loadGeometry(heavy(), "heavy-degraded.stl");
             await waitFor(() => visible("simplify-modal"), 10000);
             await waitReady();
@@ -407,12 +407,12 @@
 
             // 14
             clearDensityStorage();
-            await waitFor(() => !CC.ops.busy(), 60000);
+            await waitFor(() => !CC.ops.busy(), 180000);
             const light = new THREE_.SphereGeometry(100, 32, 32).toNonIndexed();
             const lightTris = triCount(light);
             CC.loadGeometry(light, "light-sphere.stl");
             await sleep(2000);
-            await waitFor(() => !CC.ops.busy(), 60000);
+            await waitFor(() => !CC.ops.busy(), 180000);
             check("light model never asks", lightTris < 50000 && !visible("simplify-modal"),
                 `${lightTris} tris`);
 

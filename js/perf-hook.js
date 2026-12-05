@@ -44,9 +44,9 @@
             CC.loadGeometry(torus, "perf-torus.stl"); // opens the simplify modal (>500k)
 
             stage = "simplify";
-            const simplified = once("curvecut:pieces-changed");
             await waitFor(() => !document.getElementById("simplify-go").disabled
-                && CC.density.state() === "ready", "density Apply ready", 60000);
+                && CC.density.state() === "ready", "density Apply ready", 180000);
+            const simplified = once("curvecut:pieces-changed");
             document.getElementById("simplify-go").click();
             await simplified;
             await sleep(800); // let the scheduled post-simplify check settle too

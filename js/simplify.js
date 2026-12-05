@@ -23,6 +23,7 @@
 
     let open = false;
     let applying = false;
+    let cancelRequested = false;
     let dialogState = "closed"; // checking | ready | refused | applying
     let model = null;
     let original = 0;
@@ -37,22 +38,33 @@
         return (g.getIndex() ? g.getIndex().count : g.getAttribute("position").count) / 3;
     }
 
+    function makeCancelled() {
+        if (CC.compute && CC.compute.ComputeCancelled) return new CC.compute.ComputeCancelled();
+        const err = new Error("Cancelled");
+        err.name = "ComputeCancelled";
+        return err;
+    }
+
+    function throwIfCancelled() {
+        if (cancelRequested) throw makeCancelled();
+    }
+
     function readHeavyAt() {
         let raw;
         try { raw = window.localStorage.getItem(HEAVY_KEY); } catch (_) { return DEFAULT_HEAVY; }
         if (raw === null || raw === "") return DEFAULT_HEAVY;
+        if (!/^\d+$/.test(raw)) return DEFAULT_HEAVY;
         if (raw === "0") return 0;
-        const parsed = parseInt(raw, 10);
-        if (!Number.isFinite(parsed) || parsed < 0) return DEFAULT_HEAVY;
-        return parsed;
+        return parseInt(raw, 10);
     }
 
     function readLast() {
         let raw;
         try { raw = window.localStorage.getItem(LAST_KEY); } catch (_) { return null; }
         if (raw === null || raw === "") return null;
+        if (!/^\d+$/.test(raw)) return null;
         const parsed = parseInt(raw, 10);
-        return Number.isFinite(parsed) && parsed > 0 ? parsed : null;
+        return parsed > 0 ? parsed : null;
     }
 
     function writeLast(value) {
@@ -80,12 +92,18 @@
             const pct = (rounded === 0 && raw > 0 && raw < 1) ? "<1%" : `${rounded}%`;
             const mb = (84 + 50 * countVal) / 1e6;
             const mbText = mb < 10 ? mb.toFixed(1) : String(Math.round(mb));
-            return `${pct}% · ≈ ${mbText} MB`;
+            return `${pct} · ≈ ${mbText} MB`;
         },
     };
 
     function setDialogState(next) {
         dialogState = next;
+    }
+
+    function fillSentence() {
+        text.textContent =
+            `It has ${original.toLocaleString()} triangles. Choose how many to keep — fewer is ` +
+            `faster to cut, more keeps fine detail. Your original file is never modified.`;
     }
 
     function render() {
@@ -122,38 +140,50 @@
         return Number.isFinite(parsed) ? parsed : null;
     }
 
-    function show(piece) {
+    function show(piece, openSource) {
         model = piece;
         original = Math.round(triCount(piece));
         maxCount = original;
         minCount = Math.min(10_000, original);
         count = initialCount();
 
-        text.textContent =
-            `It has ${original.toLocaleString()} triangles. Choose how many to keep — fewer is ` +
-            `faster to cut, more keeps fine detail. Your original file is never modified.`;
+        fillSentence();
 
         const heavyStored = readHeavyAt();
         heavyAtBox.value = heavyStored === 0 ? "0" : heavyStored.toLocaleString();
 
-        status.textContent = "Checking the mesh…";
-        setDialogState("checking");
         open = true;
         goBtn.textContent = "Apply";
         goBtn.hidden = false;
         render();
-        setControlEnabled(false);
         trap.activate();
-        keepBtn.focus();
         gsap.to(overlay, { autoAlpha: 1, duration: CC.a11y.dur(0.4), ease: "power2.out" });
         gsap.fromTo(modal, { autoAlpha: 0, scale: 0.95 },
             { autoAlpha: 1, scale: 1, duration: CC.a11y.dur(0.5), ease: "power4.out" });
+
+        if (openSource === "load") {
+            status.textContent = "Checking the mesh…";
+            setDialogState("checking");
+            setControlEnabled(false);
+            keepBtn.focus();
+        } else {
+            status.textContent = "";
+            setDialogState("ready");
+            if (minCount === maxCount) {
+                setControlEnabled(false);
+                goBtn.disabled = true;
+            } else {
+                setControlEnabled(true);
+                if (document.activeElement !== heavyAtBox) countBox.focus();
+            }
+        }
     }
 
     function hide() {
         if (!open) return;
         open = false;
         applying = false;
+        cancelRequested = false;
         setDialogState("closed");
         model = null;
         trap.deactivate();
@@ -169,7 +199,7 @@
             goBtn.disabled = true;
         } else {
             setControlEnabled(true);
-            countBox.focus();
+            if (document.activeElement !== heavyAtBox) countBox.focus();
         }
     }
 
@@ -182,14 +212,27 @@
         goBtn.hidden = true;
     }
 
-    function releaseToken(entry, tries = 0) {
+    async function releaseToken(entry, tries = 0) {
         if (!entry || !CC.compute || CC.compute.degraded) return;
         try {
-            const promise = CC.compute.run("release", { token: entry.token });
-            if (promise && promise.catch) promise.catch(() => {});
+            await CC.compute.run("release", { token: entry.token });
         } catch (_) {
-            if (tries < 30) setTimeout(() => releaseToken(entry, tries + 1), 100);
+            if (tries < 30) {
+                await new Promise((resolve) => setTimeout(resolve, 100));
+                await releaseToken(entry, tries + 1);
+            }
         }
+    }
+
+    function adoptRepairedModel() {
+        if (CC.pieces.length !== 1) return;
+        model = CC.pieces[0];
+        original = Math.round(triCount(model));
+        maxCount = original;
+        minCount = Math.min(10_000, original);
+        count = Math.min(maxCount, Math.max(minCount, count));
+        fillSentence();
+        render();
     }
 
     function swapInResult(piece, arrays, stats, target) {
@@ -233,9 +276,11 @@
         const primed = [];
         const primeOnce = async () => {
             const payload = await CC.compute.geometryPayloadAsync(piece.geometry);
+            throwIfCancelled();
             const token = `density-${++primeSerial}`;
             await CC.compute.run("prime", { token, geometry: payload, scale: 1 },
                 { transfer: [payload.vertProperties.buffer, payload.triVerts.buffer] });
+            throwIfCancelled();
             primed.push({ token });
             return token;
         };
@@ -244,9 +289,11 @@
         try {
             token = await primeOnce();
         } catch (err) {
+            if (err && err.name === "ComputeCancelled") throw err;
             if (err && err.message === "CC.compute is busy") throw err;
-            throw err;
+            throw new Error("not-watertight");
         }
+        throwIfCancelled();
         let result;
         try {
             result = await CC.compute.requestSimplify(token, target);
@@ -254,13 +301,15 @@
             if (err && typeof err.message === "string"
                 && err.message.startsWith("Unknown compute cache token")) {
                 token = await primeOnce();
+                throwIfCancelled();
                 result = await CC.compute.requestSimplify(token, target);
             } else {
                 throw err;
             }
         } finally {
-            for (const entry of primed) releaseToken(entry);
+            for (const entry of primed) await releaseToken(entry);
         }
+        throwIfCancelled();
         return result;
     }
 
@@ -277,6 +326,7 @@
         }
 
         applying = true;
+        cancelRequested = false;
         setDialogState("applying");
         setControlEnabled(false);
         goBtn.disabled = true;
@@ -296,6 +346,7 @@
                 } catch (err) {
                     if (err && err.name === "ComputeCancelled") return;
                     if (err && err.name === "ComputeSuperseded") return;
+                    if (cancelRequested) return;
                     if (err && typeof err.message === "string" && err.message === "CC.compute is busy") {
                         CC.toast("Another operation is still running — one moment.");
                         return;
@@ -316,13 +367,28 @@
                     CC.toast("The model changed — simplification was skipped.");
                     return;
                 }
-                const slim = CutCore.simplifyToTarget(piece.geometry, target);
+                if (cancelRequested) return;
+                let slim;
+                try {
+                    slim = CutCore.simplifyToTarget(piece.geometry, target);
+                } catch (err) {
+                    if (err && err.message === "not-watertight") {
+                        CC.toast("This model isn't watertight, so it can't be simplified safely — keeping the original.");
+                    } else {
+                        CC.toast("Simplification failed — keeping the original.");
+                        console.error(err);
+                    }
+                    return;
+                }
                 stats = slim.userData.simplifyStats;
                 arrays = {
                     vertProperties: slim.getAttribute("position").array,
                     triVerts: slim.getIndex().array,
                 };
+                if (stats.unchanged) slim.dispose();
             }
+
+            if (cancelRequested) return;
 
             if (!op.alive() || CC.pieces.length !== 1 || CC.pieces[0] !== piece) {
                 CC.toast("The model changed — simplification was skipped.");
@@ -341,6 +407,7 @@
             console.error(err);
         } finally {
             applying = false;
+            cancelRequested = false;
             CC.ops.end(op);
             CC.progress.hide();
             goBtn.textContent = "Apply";
@@ -350,6 +417,7 @@
 
     function onKeep() {
         if (applying) {
+            cancelRequested = true;
             if (CC.compute && !CC.compute.degraded) CC.compute.cancelSimplify();
             return;
         }
@@ -429,7 +497,7 @@
     window.addEventListener("curvecut:pieces-changed", (event) => {
         const detail = event.detail || {};
         if (open && detail.source === "repair") {
-            if (CC.pieces.length === 1) model = CC.pieces[0];
+            adoptRepairedModel();
             return;
         }
         if (open && !applying) hide();
@@ -441,7 +509,7 @@
         const heavyAt = readHeavyAt();
         if (heavyAt <= 0) return;
         if (triCount(piece) <= heavyAt) return;
-        show(piece);
+        show(piece, detail.source);
     });
 
     CC.density = {

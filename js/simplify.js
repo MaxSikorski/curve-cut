@@ -216,10 +216,12 @@
         if (!entry || !CC.compute || CC.compute.degraded) return;
         try {
             await CC.compute.run("release", { token: entry.token });
-        } catch (_) {
-            if (tries < 30) {
+        } catch (err) {
+            if (tries < 30 && err && err.message === "CC.compute is busy") {
                 await new Promise((resolve) => setTimeout(resolve, 100));
                 await releaseToken(entry, tries + 1);
+            } else if (err) {
+                console.warn(err);
             }
         }
     }
@@ -280,8 +282,8 @@
             const token = `density-${++primeSerial}`;
             await CC.compute.run("prime", { token, geometry: payload, scale: 1 },
                 { transfer: [payload.vertProperties.buffer, payload.triVerts.buffer] });
-            throwIfCancelled();
             primed.push({ token });
+            throwIfCancelled();
             return token;
         };
 

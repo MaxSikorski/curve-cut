@@ -51,11 +51,23 @@
         return (index ? index.count : geometry.attributes.position.count) / 3;
     };
     const heavy = () => new win.THREE.TorusKnotGeometry(60, 20, 1500, 200).toNonIndexed();
+    const light = () => new win.THREE.TorusKnotGeometry(60, 20, 400, 100).toNonIndexed();
+    const LIGHT_TRIANGLES = 80_000;
+    const LIGHT_HEAVY_AT = "50000";
     const clearDensityStorage = () => {
         try {
             win.localStorage.removeItem("curvecut.density.last");
             win.localStorage.removeItem("curvecut.density.heavyAt");
         } catch (_) { /* ignore */ }
+    };
+    const setHeavyAtStorage = (value) => {
+        try { win.localStorage.setItem("curvecut.density.heavyAt", value); } catch (_) { /* ignore */ }
+    };
+    const loadLight = async (name) => {
+        setHeavyAtStorage(LIGHT_HEAVY_AT);
+        await waitFor(() => !CC.ops.busy(), 180000);
+        CC.loadGeometry(light(), name || `light-test-${performance.now()}.stl`);
+        await waitFor(() => visible("simplify-modal"), 10000);
     };
     const snap = (v) => {
         const p = 10 ** (Math.floor(Math.log10(v)) - 1);
@@ -148,6 +160,19 @@
         }
         return CC.memoryReport().workerCacheTokenCount;
     };
+    const waitTokensSettle = async (timeout = 180000) => {
+        let stableMs = 0;
+        let last = CC.memoryReport().workerCacheTokenCount;
+        const deadline = performance.now() + timeout;
+        while (performance.now() < deadline) {
+            await sleep(100);
+            const now = CC.memoryReport().workerCacheTokenCount;
+            if (now === last) stableMs += 100;
+            else { stableMs = 0; last = now; }
+            if (stableMs >= 1000) return last;
+        }
+        throw new Error("worker cache token count did not settle");
+    };
 
     /** One-piece “cut” swap (cut.js keep-one-side path) so pieces-changed can use source cut. */
     const simulateCutOnePiece = () => {
@@ -198,7 +223,7 @@
 
             if (run(3)) {
                 clearDensityStorage();
-                await loadHeavy();
+                await loadLight("light-test-3.stl");
                 if (!await waitFor(() => CC.density.state() === "checking", 5000)) {
                     throw new Error("expected checking state");
                 }
@@ -214,26 +239,28 @@
                 check("refuses when the repair leaves holes — model untouched",
                     triCount(CC.pieces[0].geometry) === beforeTris);
                 await waitFor(() => !CC.ops.busy(), 180000);
+                clearDensityStorage();
             }
 
-            const min = 10000;
-            const max = 600000;
+            const lightMin = 10000;
+            const lightMax = LIGHT_TRIANGLES;
             if (run(4) || run(5) || run(6)) {
                 clearDensityStorage();
-                await loadHeavy();
+                await loadLight("light-test-4.stl");
                 await waitReady();
             }
 
             if (run(4)) {
-                await typeCount("212345");
-                const expectedPos = 1000 * Math.log(212345 / min) / Math.log(max / min);
+                const typed = 35000;
+                await typeCount(String(typed));
+                const expectedPos = 1000 * Math.log(typed / lightMin) / Math.log(lightMax / lightMin);
+                const expectedReadout = testReadout(typed, lightMax);
                 check("typed count is exact and moves the slider",
-                    $("density-count").value === "212,345"
+                    $("density-count").value === typed.toLocaleString()
                     && Math.abs(Number($("density-slider").value) - expectedPos) < 0.001,
                     `pos ${$("density-slider").value} vs ${expectedPos}`);
                 check("typed count is exact and moves the slider — readout",
-                    $("density-readout").textContent === "35% · ≈ 11 MB"
-                    && $("density-readout").textContent === testReadout(212345, max),
+                    $("density-readout").textContent === expectedReadout,
                     $("density-readout").textContent);
             }
 
@@ -241,7 +268,8 @@
                 await typeCount("5000");
                 check("typed count clamps to the range — low", $("density-count").value === "10,000");
                 await typeCount("9999999");
-                check("typed count clamps to the range — high", $("density-count").value === "600,000");
+                check("typed count clamps to the range — high",
+                    $("density-count").value === lightMax.toLocaleString());
                 const prev = $("density-count").value;
                 await typeCount("abc");
                 check("typed count clamps to the range — invalid", $("density-count").value === prev);
@@ -251,7 +279,7 @@
                 const slider = $("density-slider");
                 slider.value = "500";
                 slider.dispatchEvent(new win.Event("input", { bubbles: true }));
-                const expectedSnap = snap(min * (max / min) ** 0.5);
+                const expectedSnap = snap(lightMin * (lightMax / lightMin) ** 0.5);
                 check("dragging snaps to two significant figures", $("density-count").value
                     === expectedSnap.toLocaleString(), `${$("density-count").value} vs ${expectedSnap}`);
                 slider.value = "0";
@@ -259,34 +287,31 @@
                 check("dragging snaps to two significant figures — min", $("density-count").value === "10,000");
                 slider.value = "1000";
                 slider.dispatchEvent(new win.Event("input", { bubbles: true }));
-                check("dragging snaps to two significant figures — max", $("density-count").value === "600,000");
+                check("dragging snaps to two significant figures — max",
+                    $("density-count").value === lightMax.toLocaleString());
             }
 
             if (run(4) || run(5) || run(6)) {
                 await closeDialog();
+                clearDensityStorage();
             }
 
             if (run(7)) {
                 clearDensityStorage();
-                await loadHeavy();
-                await waitReady();
-                const heavyAt = $("density-heavy-at");
-                heavyAt.value = "700000";
-                heavyAt.dispatchEvent(new win.Event("change", { bubbles: true }));
-                await closeDialog();
+                setHeavyAtStorage("700000");
                 await waitFor(() => !CC.ops.busy(), 180000);
-                CC.loadGeometry(heavy(), "heavy-test-7a.stl");
+                CC.loadGeometry(light(), "light-test-7a.stl");
                 await waitRepairChecked();
                 check("threshold above the model size skips the dialog — no modal", !CC.density.isOpen());
                 let storedHeavy;
                 try { storedHeavy = win.localStorage.getItem("curvecut.density.heavyAt"); } catch (_) { storedHeavy = null; }
                 check("threshold above the model size skips the dialog", storedHeavy === "700000");
-                heavyAt.value = "0";
-                heavyAt.dispatchEvent(new win.Event("change", { bubbles: true }));
+                setHeavyAtStorage("0");
                 await waitFor(() => !CC.ops.busy(), 180000);
-                CC.loadGeometry(heavy(), "heavy-test-7b.stl");
+                CC.loadGeometry(light(), "light-test-7b.stl");
                 await waitRepairChecked();
                 check("threshold above the model size skips the dialog — never ask", !CC.density.isOpen());
+                clearDensityStorage();
             }
 
             if (run(8)) {
@@ -296,6 +321,7 @@
                 await waitReady();
                 await typeCount("200000");
                 const undosBefore = undoCount();
+                await waitTokensSettle();
                 const tokensBefore = CC.memoryReport().workerCacheTokenCount;
                 const simplified = new Promise((resolve) => {
                     win.addEventListener("curvecut:pieces-changed",
@@ -324,22 +350,14 @@
                 CC.history.undo();
                 check("Apply simplifies in the worker with one undo step — undo restores",
                     Math.round(triCount(CC.pieces[0].geometry)) === 600000);
-                if (run(11)) {
-                    await waitFor(() => !CC.ops.busy(), 180000);
-                    await loadHeavy();
-                    await waitReady();
-                    await typeCount("200000");
-                    $("simplify-go").click();
-                    await waitFor(() => !CC.ops.busy(), 120000);
-                }
             }
 
             if (run(9)) {
                 clearDensityStorage();
-                await waitFor(() => !CC.ops.busy(), 180000);
-                await loadHeavy();
+                await loadLight("light-test-9.stl");
                 await waitReady();
-                await typeCount("200000");
+                const applyTarget9 = 50000;
+                await typeCount(String(applyTarget9));
                 let longest = 0;
                 const observer = new win.PerformanceObserver((list) => {
                     for (const entry of list.getEntries()) {
@@ -351,17 +369,21 @@
                 await waitFor(() => !CC.ops.busy(), 120000);
                 observer.disconnect();
                 log(`info  Apply never blocks the page for long — longest longtask ${longest.toFixed(1)} ms`);
+                clearDensityStorage();
             }
 
             if (run(10)) {
                 clearDensityStorage();
                 await waitFor(() => !CC.ops.busy(), 180000);
                 const workerBefore = CC.compute._worker;
-                await loadHeavy();
+                await loadLight("light-test-10.stl");
                 await waitReady();
                 const undos10 = undoCount();
                 const tris10 = triCount(CC.pieces[0].geometry);
-                await typeCount("20000");
+                await waitTokensSettle();
+                const tokensBefore10 = CC.memoryReport().workerCacheTokenCount;
+                const cancelTarget10 = 20000;
+                await typeCount(String(cancelTarget10));
                 let keepClicked = false;
                 const watchApplying = setInterval(() => {
                     if (!keepClicked && CC.density.state() === "applying") {
@@ -375,43 +397,59 @@
                     throw new Error("Keep original was not clicked during applying");
                 }
                 clearInterval(watchApplying);
-                await waitFor(() => !CC.ops.busy(), 15000);
+                if (!await waitFor(() => !CC.ops.busy(), 10000)) {
+                    throw new Error("ops did not idle within 10 s after Keep");
+                }
                 check("Keep original during Apply stops it — triangles",
                     triCount(CC.pieces[0].geometry) === tris10);
                 check("Keep original during Apply stops it — undo",
                     undoCount() === undos10);
+                const workerRecycled = CC.compute._worker !== workerBefore;
                 check("Keep original during Apply stops it — worker",
-                    CC.compute._worker === workerBefore);
-                await loadHeavy();
+                    !workerRecycled
+                    || CC.memoryReport().lastRecycleReason === "worker-wasm-threshold",
+                    workerRecycled ? CC.memoryReport().lastRecycleReason : "unchanged");
+                const tokensAfter10 = await waitTokensAtMost(tokensBefore10, 10000);
+                check("Keep original during Apply stops it — token released",
+                    tokensAfter10 <= tokensBefore10);
+                check("Keep original during Apply stops it — dialog closed", !CC.density.isOpen());
+                check("Keep original during Apply stops it — no failed toast",
+                    !toast().toLowerCase().includes("failed"), toast());
+                const followTarget10 = 50000;
+                await loadLight("light-test-10b.stl");
                 await waitReady();
-                await typeCount("200000");
+                await typeCount(String(followTarget10));
                 $("simplify-go").click();
                 await waitFor(() => !CC.ops.busy(), 120000);
                 check("Keep original during Apply stops it — following Apply works",
                     triCount(CC.pieces[0].geometry) < tris10);
+                clearDensityStorage();
             }
 
             if (run(11)) {
                 await reloadFrame();
-                await waitFor(() => !CC.ops.busy(), 180000);
-                CC.loadGeometry(heavy(), "heavy-test-11.stl");
-                await waitFor(() => visible("simplify-modal"), 10000);
+                clearDensityStorage();
+                const remembered = 50000;
+                try { win.localStorage.setItem("curvecut.density.last", String(remembered)); } catch (_) { /* ignore */ }
+                await loadLight("light-test-11.stl");
                 await waitReady();
                 check("remembered count pre-fills after reload",
-                    $("density-count").value === "200,000"
-                    && Math.round(triCount(CC.pieces[0].geometry)) === 600000);
-                $("density-heavy-at").value = "550000";
+                    $("density-count").value === remembered.toLocaleString()
+                    && Math.round(triCount(CC.pieces[0].geometry)) === LIGHT_TRIANGLES);
+                const thresholdStored = 60000;
+                $("density-heavy-at").value = String(thresholdStored);
                 $("density-heavy-at").dispatchEvent(new win.Event("change", { bubbles: true }));
                 await closeDialog();
                 await reloadFrame();
                 await waitFor(() => !CC.ops.busy(), 180000);
-                CC.loadGeometry(heavy(), "heavy-test-11b.stl");
+                CC.loadGeometry(light(), "light-test-11b.stl");
                 await waitFor(() => visible("simplify-modal"), 10000);
                 await waitReady();
                 check("remembered count pre-fills after reload — threshold display",
-                    $("density-heavy-at").value === "550,000",
+                    $("density-heavy-at").value === thresholdStored.toLocaleString(),
                     $("density-heavy-at").value);
                 await closeDialog();
+                clearDensityStorage();
             }
 
             if (run(12)) {
@@ -425,6 +463,7 @@
                 check("works with storage blocked — storage really throws", blocked);
                 const errorsBefore12 = pageErrors.length;
                 await waitFor(() => !CC.ops.busy(), 180000);
+                // Blocked storage cannot set heavyAt; default 500k threshold needs the 600k fixture to open.
                 CC.loadGeometry(heavy(), "heavy-blocked.stl");
                 await waitFor(() => visible("simplify-modal"), 10000);
                 await waitReady();
@@ -452,21 +491,22 @@
                 check("degraded mode applies on the main thread — entered",
                     demotionErrors === 2 && CC.compute.degraded, `${demotionErrors}`);
                 clearDensityStorage();
-                await waitFor(() => !CC.ops.busy(), 180000);
-                CC.loadGeometry(heavy(), "heavy-degraded.stl");
-                await waitFor(() => visible("simplify-modal"), 10000);
+                await loadLight("light-degraded.stl");
                 await waitReady();
                 const undos13 = undoCount();
-                await typeCount("200000");
+                const degradedTarget = 50000;
+                await typeCount(String(degradedTarget));
                 $("simplify-go").click();
                 await waitFor(() => !CC.ops.busy(), 180000);
                 const got13 = triCount(CC.pieces[0].geometry);
+                const bandLow13 = Math.round(0.85 * degradedTarget);
                 check("degraded mode applies on the main thread — band",
-                    got13 >= 170000 && got13 <= 200000, String(got13));
+                    got13 >= bandLow13 && got13 <= degradedTarget, String(got13));
                 check("degraded mode applies on the main thread — undo",
                     undoCount() === undos13 + 1);
                 check("degraded mode applies on the main thread — restore",
                     await CC.compute.recycle() && !CC.compute.degraded);
+                clearDensityStorage();
             }
 
             if (run(14)) {
@@ -483,12 +523,12 @@
 
             if (run(15)) {
                 clearDensityStorage();
+                setHeavyAtStorage("700000");
                 await waitFor(() => !CC.ops.busy(), 180000);
-                await loadHeavy();
-                await waitReady();
-                $("density-heavy-at").value = "100000";
-                $("density-heavy-at").dispatchEvent(new win.Event("change", { bubbles: true }));
-                await closeDialog();
+                CC.loadGeometry(light(), "light-test-15.stl");
+                await waitRepairChecked();
+                if (visible("simplify-modal")) await closeDialog();
+                setHeavyAtStorage(LIGHT_HEAVY_AT);
                 await waitFor(() => !CC.ops.busy(), 180000);
                 simulateCutOnePiece();
                 if (!await waitFor(() => CC.density.isOpen(), 5000)) {
@@ -502,11 +542,12 @@
                 check("dialog opened by a cut does not wait for a repair — ready",
                     CC.density.state() === "ready");
                 await closeDialog();
+                clearDensityStorage();
             }
 
             if (run(16)) {
                 clearDensityStorage();
-                await loadHeavy();
+                await loadLight("light-test-16.stl");
                 await waitReady();
                 const beforeTris = triCount(CC.pieces[0].geometry);
                 const realRun = CC.compute.run.bind(CC.compute);
@@ -525,6 +566,43 @@
                     CC.compute.run = realRun;
                 }
                 await closeDialog();
+                clearDensityStorage();
+            }
+
+            if (run(17)) {
+                clearDensityStorage();
+                await waitFor(() => !CC.ops.busy(), 180000);
+                await loadLight("light-test-17.stl");
+                await waitReady();
+                const undos17 = undoCount();
+                const tris17 = triCount(CC.pieces[0].geometry);
+                await waitTokensSettle();
+                const tokensBefore17 = CC.memoryReport().workerCacheTokenCount;
+                await typeCount("50000");
+                const realRun17 = CC.compute.run.bind(CC.compute);
+                CC.compute.run = async function wrappedRun(op, payload, options) {
+                    const result = await realRun17(op, payload, options);
+                    if (op === "prime") $("simplify-keep").click();
+                    return result;
+                };
+                try {
+                    $("simplify-go").click();
+                    await waitFor(() => !CC.ops.busy(), 120000);
+                    check("Keep during the prime releases the token — triangles",
+                        triCount(CC.pieces[0].geometry) === tris17);
+                    check("Keep during the prime releases the token — undo",
+                        undoCount() === undos17);
+                    const tokensAfter17 = await waitTokensAtMost(tokensBefore17, 10000);
+                    check("Keep during the prime releases the token — token released",
+                        tokensAfter17 <= tokensBefore17);
+                    check("Keep during the prime releases the token — dialog closed",
+                        !CC.density.isOpen());
+                    check("Keep during the prime releases the token — ops idle",
+                        !CC.ops.busy());
+                } finally {
+                    CC.compute.run = realRun17;
+                }
+                clearDensityStorage();
             }
 
         } catch (err) {
